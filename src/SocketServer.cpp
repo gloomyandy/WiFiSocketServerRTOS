@@ -27,6 +27,7 @@ extern "C"
 #include "freertos/task.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "esp_mac.h"
 #if SUPPORT_ETHERNET
 #include "esp_eth.h"
 #if !OLD_SDK
@@ -1880,6 +1881,11 @@ debugPrintf("set module type %d\n", response->moduleType);
 							break;
 						}
 					}
+				}
+				else
+				{
+					// RRF caches the MAC from the first status response, which arrives while idle
+					esp_read_mac(response->macAddress, ESP_MAC_WIFI_STA);
 				}
 
 				response->freeHeap = esp_get_free_heap_size();
