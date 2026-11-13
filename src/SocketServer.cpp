@@ -27,7 +27,6 @@ extern "C"
 #include "freertos/task.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
-#include "esp_mac.h"
 #if SUPPORT_ETHERNET
 #include "esp_eth.h"
 #if !OLD_SDK
@@ -83,6 +82,7 @@ extern esp_rom_spiflash_chip_t g_rom_flashchip;
 #include "esp_wpa2.h"
 #else
 #include "esp_eap_client.h"
+#include "esp_mac.h"
 #endif
 
 #if SUPPORT_NETBIOS
