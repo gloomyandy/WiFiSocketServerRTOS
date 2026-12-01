@@ -2136,7 +2136,7 @@ debugPrintf("set module type %d\n", response->moduleType);
 				if (wifiScanNum > 0) {
 					// By default the records are sorted by signal strength, so just
 					// send all ap records that fit the transfer buffer.
-					for (int i = 0; i < wifiScanNum && data_sz <= sizeof(transferBuffer); i++, data_sz += sizeof(WiFiScanData))
+					for (int i = 0; i < wifiScanNum && data_sz + sizeof(WiFiScanData) <= sizeof(transferBuffer); i++, data_sz += sizeof(WiFiScanData))
 					{
 						const wifi_ap_record_t& ap = wifiScanAPs[i];
 						WiFiScanData &d = reinterpret_cast<WiFiScanData*>(transferBuffer)[i];
