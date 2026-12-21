@@ -50,7 +50,7 @@ cmd << EOFXXX
 set MSYSTEM=
 set MSYS2=
 ..\esp-idf\export.bat
-idf.py --preview set-target esp32c5 build
+idf.py set-target esp32c5 build
 EOFXXX
 if [ -f ./build/DuetWiFiModule_32C5.bin ]; then
 	mv ./build/DuetWiFiModule_32C5.bin ${OUTPUT}/WiFiModule_esp32c5.bin
