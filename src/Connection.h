@@ -74,6 +74,7 @@ protected:
 	void Accept(Listener *listener, struct netconn *conn, uint8_t protocol);
 
 	static uint16_t CountConnectionsOnPort(uint16_t port);
+	static bool AnyOpenOnPort(uint16_t port);
 
 private:
 	uint8_t number;
@@ -90,8 +91,12 @@ private:
 	struct pbuf *readBuf;		// the buffers holding data we have received that has not yet been taken
 	size_t readIndex;			// how much data we have already read from the current pbuf
 	size_t alreadyRead;			// how much data we read from previous pbufs and didn't tell LWIP about yet
+	bool peerReset = false;		// the other end reset the connection, so data it sent may be missing
 	bool pendOtherEndClosed;	// indicates that the other end has closed the connection, but changing the state
 								// should wait after the data from this connection has all been read
+
+	uint32_t lastReadTime;		// millis() when the SAM last read data, valid while unreadAfterClose is set
+	bool unreadAfterClose;		// the other end has gone and there is data that the SAM has not read yet, see Poll
 
 	uint8_t *pendingWrite;		// write data accepted from the SAM that lwIP has not taken yet, MaxDataLength bytes allocated on demand
 	size_t pendingLen;			// number of bytes stashed in pendingWrite
@@ -131,6 +136,7 @@ private:
 	static Connection *connectionList[MaxConnections];
 
 	void FreePbuf();
+	void PeerClosed();
 	bool SendRaw(const uint8_t *data, size_t length, bool push, size_t& written);
 	bool Stash(const uint8_t *data, size_t length, bool push, bool closeAfterSending);
 	void DrainPending();

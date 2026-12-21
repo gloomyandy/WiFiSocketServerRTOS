@@ -136,7 +136,9 @@ const uint8_t Backlog = 8;
 // service preempts any in-progress crypto when SAM signals a transfer
 #define MAIN_PRIO								(ESP_TASK_MAIN_PRIO + 4)
 #define WIFI_CONNECTION_PRIO					(ESP_TASK_MAIN_PRIO + 3)
-#define TCP_LISTENER_PRIO						(ESP_TASK_MAIN_PRIO + 3)
+// The listener task also runs the TLS handshakes. It has the same priority as the main task, so on a single core module they
+// share the CPU. With a lower priority, decrypting an upload in the main task holds up all new TLS connections
+#define TCP_LISTENER_PRIO						MAIN_PRIO
 #define DNS_SERVER_PRIO							(ESP_TASK_MAIN_PRIO + 1)
 
 // On dual-core ESP32 / ESP32-S3, pin the network-handling tasks (TLS handshakes, WiFi events,

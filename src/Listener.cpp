@@ -16,9 +16,22 @@
 static_assert(MaxConnections < sizeof(uint32_t) * 8); // Limits the listen callback value notification
 
 #if SUPPORTS_TLS
+# include "esp_heap_caps.h"
+
 // While TLS handshakes are in progress the Listener task wakes on this interval to step them
 // rather than blocking on a listen notification
 constexpr TickType_t HandshakeStepInterval = 1;
+
+// Without enough free memory a TLS connection fails as soon as it is accepted, and the client sees a reset. Leave it waiting in lwIP's
+// queue instead until other connections have released memory. mbedTLS needs one block of about 17 KB for received records
+constexpr size_t MinTlsBlock = 20 * 1024;
+constexpr size_t MinTlsFreeHeap = 72 * 1024;
+constexpr TickType_t TlsMemoryCheckInterval = pdMS_TO_TICKS(20);
+
+static bool EnoughMemoryForTls()
+{
+	return heap_caps_get_free_size(MALLOC_CAP_8BIT) >= MinTlsFreeHeap && heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= MinTlsBlock;
+}
 #endif
 
 // Protects the listeners table, so that a listener cannot be deleted while the listener task is accepting a connection on it
@@ -236,6 +249,9 @@ void Listener::Notify()
 /*static*/ void Listener::ListenerTask(void* p)
 {
 	TickType_t waitTime = portMAX_DELAY;
+#if SUPPORTS_TLS
+	uint32_t waitingForMemory = 0;				// listeners with a connection that waits for free memory
+#endif
 
 	for (;;)
 	{
@@ -243,6 +259,10 @@ void Listener::Notify()
 		// a timeout here (xTaskNotifyWait returning pdFALSE, flags left at 0) is expected
 		uint32_t flags = 0;
 		xTaskNotifyWait(0, UINT_MAX, &flags, waitTime);
+#if SUPPORTS_TLS
+		flags |= waitingForMemory;
+		waitingForMemory = 0;
+#endif
 
 		for (int i = 0; i < MaxConnections; i++)
 		{
@@ -251,40 +271,91 @@ void Listener::Notify()
 
 			if (listener && (flags & (0b1 << i)))
 			{
-				const uint16_t numConns = Connection::CountConnectionsOnPort(listener->port);
-				if (numConns < listener->maxConnections)
+				// Notifications that arrive close together are merged into one, so accept every connection that is
+				// waiting, not just one. Otherwise the others wait until something else wakes this task
+				bool accepted = false;
+				for (;;)
 				{
-					Connection * const c = Connection::Allocate();
-					if (c != nullptr)
+					const uint16_t numConns = Connection::CountConnectionsOnPort(listener->port);
+					if (numConns >= listener->maxConnections)
 					{
-						struct netconn *newConn;
-						err_t rc = netconn_accept(listener->conn, &newConn);
-						if (rc == ERR_OK)
+						// FTP and Telnet allow one session. While it is open, close a connection that waits, as Ethernet refuses it.
+						// Otherwise its client stays connected without answers until the open session ends.
+						// HTTP connections keep waiting, because browsers open more connections than the limit
+						if ((listener->protocol == protocolFTP || listener->protocol == protocolTelnet) && Connection::AnyOpenOnPort(listener->port))
 						{
-							netconn_set_nonblocking(newConn, true);
-							netconn_set_recvtimeout(newConn, MaxReadWriteTime);
-							netconn_set_sendtimeout(newConn, MaxReadWriteTime);
-							c->Accept(listener, newConn, listener->protocol);
-							if (listener->protocol == protocolFtpData)
+							struct netconn *newConn;
+							const err_t rc = netconn_accept(listener->conn, &newConn);
+							if (rc == ERR_OK)
 							{
-								debugPrintf("accept conn, stop listen on port %u\n", listener->port);
-								c->listener = nullptr;	// clear before Stop() deletes the listener
-								listener->Stop();	// don't listen for further connections
+								debugPrintfAlways("refused connection on port %u, session in use\n", listener->port);
+								netconn_close(newConn);
+								netconn_delete(newConn);
+								continue;
 							}
+							if (rc == ERR_ABRT)
+							{
+								continue;
+							}
+							break;
 						}
-						else
+						if (!accepted)
 						{
-							c->Deallocate();
+							debugPrintfAlways("pend connection on port %u already %u conns\n", listener->port, numConns);
 						}
+						break;
 					}
-					else
+
+#if SUPPORTS_TLS
+					// If this port has no other connection then waiting may not help, so try anyway
+					if (listener->IsTls() && numConns != 0 && !EnoughMemoryForTls())
+					{
+						waitingForMemory |= 0b1 << i;
+						break;
+					}
+#endif
+
+					Connection * const c = Connection::Allocate();
+					if (c == nullptr)
 					{
 						debugPrintfAlways("pend connection on port %u no free conn\n", listener->port);
+						break;
 					}
-				}
-				else
-				{
-					debugPrintfAlways("pend connection on port %u already %u conns\n", listener->port, numConns);
+
+					struct netconn *newConn;
+					err_t rc = netconn_accept(listener->conn, &newConn);
+					if (rc != ERR_OK)
+					{
+						c->Deallocate();
+						if (rc == ERR_ABRT)
+						{
+							continue;		// this one was aborted while it waited, there may be more
+						}
+						break;				// normally ERR_WOULDBLOCK, no more connections waiting
+					}
+
+					if (newConn->pcb.tcp == nullptr)
+					{
+						// The client gave up and reset the connection while it waited. Its address is gone, so the SAM could
+						// not match it to a session. Drop it here
+						netconn_close(newConn);
+						netconn_delete(newConn);
+						c->Deallocate();
+						continue;
+					}
+
+					accepted = true;
+					netconn_set_nonblocking(newConn, true);
+					netconn_set_recvtimeout(newConn, MaxReadWriteTime);
+					netconn_set_sendtimeout(newConn, MaxReadWriteTime);
+					c->Accept(listener, newConn, listener->protocol);
+					if (listener->protocol == protocolFtpData)
+					{
+						debugPrintf("accept conn, stop listen on port %u\n", listener->port);
+						c->listener = nullptr;	// clear before Stop() deletes the listener
+						listener->Stop();	// don't listen for further connections
+						break;				// the listener no longer exists
+					}
 				}
 			}
 		}
@@ -293,7 +364,7 @@ void Listener::Notify()
 		// Step any deferred TLS handshakes, interleaved with the accepts above so a slow or stalled
 		// client cannot block new connections. Keep waking on a short interval while a handshake is
 		// still running, otherwise block until the next listen notification
-		waitTime = Connection::PollHandshakes() ? HandshakeStepInterval : portMAX_DELAY;
+		waitTime = Connection::PollHandshakes() ? HandshakeStepInterval : (waitingForMemory != 0) ? TlsMemoryCheckInterval : portMAX_DELAY;
 #endif
 	}
 }

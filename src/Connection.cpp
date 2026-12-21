@@ -29,7 +29,7 @@ static_assert(MaxConnections < CONFIG_LWIP_MAX_SOCKETS); // Limits the listen ca
 // Public interface
 Connection::Connection(uint8_t num)
 	: number(num), localPort(0), remotePort(0), remoteIp(0), conn(nullptr), state(ConnState::free),
-	closeTimer(0),readBuf(nullptr), readIndex(0), alreadyRead(0), pendOtherEndClosed(false),
+	closeTimer(0),readBuf(nullptr), readIndex(0), alreadyRead(0), pendOtherEndClosed(false), lastReadTime(0), unreadAfterClose(false),
 	pendingWrite(nullptr), pendingLen(0), pendingHead(0), pendingSince(0), pendingPush(false), pendingClose(false)
 #if SUPPORTS_TLS
 	, ssl(nullptr), tlsBio(nullptr), tlsPlain(nullptr), tlsPlainHead(0), tlsPlainTail(0), handshakeStart(0), teardownPending(false), teardownExternal(false)
@@ -51,6 +51,7 @@ size_t Connection::Read(uint8_t *data, size_t length)
 			memcpy(data, tlsPlain + tlsPlainHead, toCopy);
 			tlsPlainHead += toCopy;
 			lengthRead = toCopy;
+			lastReadTime = millis();
 			if (tlsPlainHead == tlsPlainTail)
 			{
 				tlsPlainHead = tlsPlainTail = 0;
@@ -85,6 +86,7 @@ size_t Connection::Read(uint8_t *data, size_t length)
 		} while (readBuf != nullptr && length != 0);
 
 		alreadyRead += lengthRead;
+		lastReadTime = millis();
 		if (readBuf == nullptr || alreadyRead >= TCP_MSS)
 		{
 			netconn_tcp_recvd(conn, alreadyRead);
@@ -94,7 +96,7 @@ size_t Connection::Read(uint8_t *data, size_t length)
 		if (pendOtherEndClosed && !readBuf)
 		{
 			pendOtherEndClosed = false;
-			SetState(ConnState::otherEndClosed);
+			PeerClosed();
 		}
 	}
 	return lengthRead;
@@ -266,6 +268,19 @@ void Connection::DrainPending()
 	}
 }
 
+// The other end has closed the connection and all received data has been read
+void Connection::PeerClosed()
+{
+	if (peerReset)
+	{
+		Terminate(false);					// RRF sees the state 'aborted'
+	}
+	else
+	{
+		SetState(ConnState::otherEndClosed);
+	}
+}
+
 void Connection::FreePending()
 {
 	if (pendingWrite != nullptr)
@@ -295,6 +310,33 @@ size_t Connection::CanWrite() const
 void Connection::Poll()
 {
 	DrainPending();
+
+	// The other end has gone but the SAM has not read all the data. If the SAM has stopped reading, for example because it
+	// refused an upload, it waits for us to take its reply or to report the close. We do neither while data is unread, so
+	// the connection and the SAM's responder would be stuck for ever. Drop the data and report the close.
+	// On a TLS connection we stop reading when the plaintext buffer is full, so a reset shows only as a missing pcb
+	if (state == ConnState::connected && (pendOtherEndClosed || (CanRead() != 0 && conn != nullptr && conn->pcb.tcp == nullptr)))
+	{
+		if (!unreadAfterClose)
+		{
+			unreadAfterClose = true;
+			lastReadTime = millis();
+		}
+		else if (millis() - lastReadTime >= MaxAckTime)
+		{
+			debugPrintfAlways("Drop unread data, other end closed, len=%u\n", (unsigned)CanRead());
+			FreePbuf();
+#if SUPPORTS_TLS
+			tlsPlainHead = tlsPlainTail = 0;
+#endif
+			pendOtherEndClosed = unreadAfterClose = false;
+			SetState(ConnState::otherEndClosed);
+		}
+	}
+	else
+	{
+		unreadAfterClose = false;
+	}
 #if SUPPORTS_TLS
 	if (ssl != nullptr)
 	{
@@ -375,6 +417,12 @@ void Connection::Poll()
 		{
 			if (rc == ERR_RST || rc == ERR_CLSD || rc == ERR_CONN || rc == ERR_ABRT)
 			{
+				// A reset, as opposed to a normal close, means that the other end gave up, so data it meant to send may be missing.
+				// Report it to RRF as an error once all received data has been read, so that a cut off upload is not taken as complete
+				if (rc == ERR_RST && state == ConnState::connected)
+				{
+					peerReset = true;
+				}
 				// Pend setting the state to other end closed if there is data to be read.
 				// Otherwise, set it immediately. This is to avoid a case when a socket in RRF
 				// gets stuck in the peer disconnecting state, when it recieves the change of
@@ -387,7 +435,7 @@ void Connection::Poll()
 				}
 				else
 				{
-					SetState(ConnState::otherEndClosed);
+					PeerClosed();
 				}
 			}
 			else
@@ -716,6 +764,7 @@ void Connection::InitConnection(Listener *listener, struct netconn* conn)
 		remoteIp = 0;
 	}
 	readIndex = alreadyRead = closeTimer = pendOtherEndClosed = 0;
+	peerReset = false;
 }
 
 void Connection::Connected(Listener *listener, struct netconn* conn)
@@ -895,6 +944,20 @@ void Connection::Report()
 	}
 	xSemaphoreGive(allocateMutex);
 	return conn;
+}
+
+// Return true if a connection on this port is open and its other end has not closed it
+/*static*/ bool Connection::AnyOpenOnPort(uint16_t port)
+{
+	for (size_t i = 0; i < MaxConnections; ++i)
+	{
+		if (connectionList[i]->localPort == port
+			&& (connectionList[i]->state == ConnState::connecting || connectionList[i]->state == ConnState::connected))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /*static*/ uint16_t Connection::CountConnectionsOnPort(uint16_t port)

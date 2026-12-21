@@ -15,4 +15,8 @@ dependencies:
   #   # All dependencies of `main` are public by default.
   #   public: true
   espressif/mdns: ^1.0.7
-  espressif/lan87xx: ^1.0.0
+  # The LAN87xx Ethernet PHY is only used on the ESP32 and ESP32-P4. The component does not exist for other chips, such as the S3
+  espressif/lan87xx:
+    version: ^1.0.0
+    rules:
+      - if: "target in [esp32, esp32p4]"

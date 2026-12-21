@@ -21,6 +21,9 @@
 #include "lwip/api.h"
 
 #include "mbedtls/ssl.h"
+#if !OLD_SDK
+#include "mbedtls/ssl_ticket.h"
+#endif
 #if OLD_SDK
 #include "mbedtls/entropy.h"
 #include "mbedtls/ctr_drbg.h"
@@ -96,6 +99,9 @@ private:
 	mbedtls_ssl_config conf;
 	mbedtls_x509_crt cert;
 	mbedtls_pk_context key;
+#if !OLD_SDK
+	mbedtls_ssl_ticket_context tickets;		// key used to encrypt the session tickets, kept in RAM only
+#endif
 #if OLD_SDK
 	mbedtls_entropy_context entropy;
 	mbedtls_ctr_drbg_context ctrDrbg;

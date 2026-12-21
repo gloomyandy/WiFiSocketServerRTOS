@@ -31,6 +31,6 @@ direct_dependencies:
 - espressif/lan87xx
 - espressif/mdns
 - idf
-manifest_hash: e9925c1126344481020065fb289eb86cd919f88857e1bb561d7602002582dad4
-target: esp32c5
+manifest_hash: 474ec37719f8e7f3f7dc845d42456457759b6d5b25dc684bdb3dc30399f5e8a0
+target: esp32
 version: 3.0.0

@@ -21,12 +21,20 @@
 
 TlsServer* TlsServer::instance = nullptr;
 
+#if !OLD_SDK
+// How long a client may resume a session, in seconds
+static constexpr uint32_t TlsTicketLifetime = 24 * 60 * 60;
+#endif
+
 TlsServer::TlsServer()
 	: enabled(false)
 {
 	mbedtls_ssl_config_init(&conf);
 	mbedtls_x509_crt_init(&cert);
 	mbedtls_pk_init(&key);
+#if !OLD_SDK
+	mbedtls_ssl_ticket_init(&tickets);
+#endif
 	
 	// NOTE: All entropy and CTR-DRBG initialization and custom seeding 
 	// are removed because mbedTLS 4.0 / PSA Crypto manages this globally.
@@ -120,6 +128,24 @@ bool TlsServer::Enable()
 #endif
 	}
 
+#if !OLD_SDK
+	if (ok)
+	{
+		// RRF closes the connection after each HTTP response, so a browser makes a new connection for every request.
+		// Session tickets let it resume the session, which avoids sending the certificate and signing with our private key.
+		// Clients that do not resume, or whose ticket is not valid any more, get a full handshake, so a failure here is not fatal
+		rc = mbedtls_ssl_ticket_setup(&tickets, PSA_ALG_GCM, PSA_KEY_TYPE_AES, 256, TlsTicketLifetime);
+		if (rc == 0)
+		{
+			mbedtls_ssl_conf_session_tickets_cb(&conf, mbedtls_ssl_ticket_write, mbedtls_ssl_ticket_parse, &tickets);
+		}
+		else
+		{
+			debugPrintfAlways("session ticket setup failed: -0x%04x\n", -rc);
+		}
+	}
+#endif
+
 	// PEM buffers are no longer needed after parsing - the x509_crt and pk_context own the parsed data
 	free(certBuf);
 	free(keyBuf);
@@ -143,6 +169,10 @@ void TlsServer::Disable()
 	mbedtls_ssl_config_free(&conf);
 	mbedtls_x509_crt_free(&cert);
 	mbedtls_pk_free(&key);
+#if !OLD_SDK
+	mbedtls_ssl_ticket_free(&tickets);
+	mbedtls_ssl_ticket_init(&tickets);
+#endif
 	mbedtls_ssl_config_init(&conf);
 	mbedtls_x509_crt_init(&cert);
 	mbedtls_pk_init(&key);
