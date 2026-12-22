@@ -1426,6 +1426,8 @@ void EthInit(uint32_t mode)
 	debugPrint("Install driver\n");
 	esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
 	ESP_ERROR_CHECK(esp_eth_driver_install(&config, &ethHandle));
+	bool flow_control_enable = true;
+	ESP_ERROR_CHECK(esp_eth_ioctl(ethHandle, ETH_CMD_S_FLOW_CTRL, &flow_control_enable));
 #if !OLD_SDK
 	ethNetifGlue = esp_eth_new_netif_glue(ethHandle);
 	// Attach Ethernet driver to TCP/IP stack
